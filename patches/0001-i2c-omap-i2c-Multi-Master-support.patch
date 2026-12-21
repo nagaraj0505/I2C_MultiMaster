@@ -1,0 +1,903 @@
+From fd0d57ad30042be9a62a1b587793ca0241cca66d Mon Sep 17 00:00:00 2001
+From: Nagaraj Sivasankaran <nagarajsi@microsoft.com>
+Date: Tue, 17 May 2022 17:30:06 -0400
+Subject: [PATCH] i2c: omap: i2c Multi Master support
+
+Signed-off-by: Nagaraj Sivasankaran <nagarajsi@microsoft.com>
+---
+ drivers/i2c/Kconfig           |   8 +-
+ drivers/i2c/Makefile          |   2 +-
+ drivers/i2c/busses/i2c-omap.c | 316 ++++++++++++++++++++++++++++-
+ drivers/i2c/i2c-slave-rscm.c  | 365 ++++++++++++++++++----------------
+ 4 files changed, 508 insertions(+), 183 deletions(-)
+
+diff --git a/drivers/i2c/Kconfig b/drivers/i2c/Kconfig
+index 84c7b732b7f7..68390f5ea6bb 100644
+--- a/drivers/i2c/Kconfig
++++ b/drivers/i2c/Kconfig
+@@ -56,7 +56,7 @@ config I2C_CHARDEV
+ 	  programs use the I2C bus.  Information on how to do this is
+ 	  contained in the file <file:Documentation/i2c/dev-interface.rst>.
+ 
+-	  This support is also available as a module.  If so, the module 
++	  This support is also available as a module.  If so, the module
+ 	  will be called i2c-dev.
+ 
+ config I2C_MUX
+@@ -125,6 +125,9 @@ config I2C_SLAVE_EEPROM
+ 	  This backend makes Linux behave like an I2C EEPROM. Please read
+ 	  Documentation/i2c/slave-eeprom-backend.rst for further details.
+ 
++config I2C_SLAVE_RSCM
++	tristate "Slave RSCM driver"
++
+ config I2C_SLAVE_TESTUNIT
+ 	tristate "I2C eeprom testunit driver"
+ 	help
+@@ -133,9 +136,6 @@ config I2C_SLAVE_TESTUNIT
+ 	  multi-master, SMBus Host Notify, etc. Please read
+ 	  Documentation/i2c/slave-testunit-backend.rst for further details.
+ 
+-config I2C_SLAVE_RSCM
+-	tristate "Slave RSCM driver"
+-
+ endif
+ 
+ config I2C_DEBUG_CORE
+diff --git a/drivers/i2c/Makefile b/drivers/i2c/Makefile
+index 43d87c08fc84..7f9d63c4fa84 100644
+--- a/drivers/i2c/Makefile
++++ b/drivers/i2c/Makefile
+@@ -16,7 +16,7 @@ obj-$(CONFIG_I2C_MUX)		+= i2c-mux.o
+ obj-y				+= algos/ busses/ muxes/
+ obj-$(CONFIG_I2C_STUB)		+= i2c-stub.o
+ obj-$(CONFIG_I2C_SLAVE_EEPROM)	+= i2c-slave-eeprom.o
++obj-$(CONFIG_I2C_SLAVE_RSCM)    += i2c-slave-rscm.o
+ obj-$(CONFIG_I2C_SLAVE_TESTUNIT)	+= i2c-slave-testunit.o
+-obj-$(CONFIG_I2C_SLAVE_RSCM)     += i2c-slave-rscm.o
+ 
+ ccflags-$(CONFIG_I2C_DEBUG_CORE) := -DDEBUG
+diff --git a/drivers/i2c/busses/i2c-omap.c b/drivers/i2c/busses/i2c-omap.c
+index d4f6c6d60683..a7d51c864a27 100644
+--- a/drivers/i2c/busses/i2c-omap.c
++++ b/drivers/i2c/busses/i2c-omap.c
+@@ -80,6 +80,7 @@ enum {
+ /* I2C Interrupt Enable Register (OMAP_I2C_IE): */
+ #define OMAP_I2C_IE_XDR		(1 << 14)	/* TX Buffer drain int enable */
+ #define OMAP_I2C_IE_RDR		(1 << 13)	/* RX Buffer drain int enable */
++#define OMAP_I2C_IE_AAS		(1 << 9)	/* Addressed as Slave int enable */
+ #define OMAP_I2C_IE_XRDY	(1 << 4)	/* TX data ready int enable */
+ #define OMAP_I2C_IE_RRDY	(1 << 3)	/* RX data ready int enable */
+ #define OMAP_I2C_IE_ARDY	(1 << 2)	/* Access ready int enable */
+@@ -175,6 +176,32 @@ enum {
+ 
+ #define OMAP_I2C_IP_V2_INTERRUPTS_MASK	0x6FFF
+ 
++#if IS_ENABLED(CONFIG_I2C_SLAVE)
++/**
++ * enum omap_i2c_mode - I2C Controller current operating mode
++ *
++ * @OMAP_I2C_MODE_SLAVE:       I2C controller operating in slave mode
++ * @OMAP_I2C_MODE_MASTER:      I2C Controller operating in master mode
++ */
++enum omap_i2c_mode {
++	OMAP_I2C_MODE_SLAVE,
++	OMAP_I2C_MODE_MASTER,
++};
++
++/**
++ * enum omap_i2c_slave_mode - Slave state when I2C is operating in slave mode
++ *
++ * @OMAP_I2C_SLAVE_STATE_IDLE: I2C slave idle
++ * @OMAP_I2C_SLAVE_STATE_SEND: I2C slave sending data to master
++ * @OMAP_I2C_SLAVE_STATE_RECV: I2C slave receiving data from master
++ */
++enum omap_i2c_slave_state {
++	OMAP_I2C_SLAVE_STATE_IDLE,
++	OMAP_I2C_SLAVE_STATE_SEND,
++	OMAP_I2C_SLAVE_STATE_RECV,
++};
++#endif
++
+ struct omap_i2c_dev {
+ 	struct device		*dev;
+ 	void __iomem		*base;		/* virtual */
+@@ -211,6 +238,11 @@ struct omap_i2c_dev {
+ 	u16			syscstate;
+ 	u16			westate;
+ 	u16			errata;
++#if IS_ENABLED(CONFIG_I2C_SLAVE)
++	struct i2c_client *slave;
++	enum omap_i2c_mode dev_mode;
++	enum omap_i2c_slave_state slave_state;
++#endif
+ };
+ 
+ static const u8 reg_map_ip_v1[] = {
+@@ -718,6 +750,7 @@ static int omap_i2c_xfer_msg(struct i2c_adapter *adap,
+ 	if (omap->b_hw && stop) {
+ 		unsigned long delay = jiffies + OMAP_I2C_TIMEOUT;
+ 		u16 con = omap_i2c_read_reg(omap, OMAP_I2C_CON_REG);
++
+ 		while (con & OMAP_I2C_CON_STT) {
+ 			con = omap_i2c_read_reg(omap, OMAP_I2C_CON_REG);
+ 
+@@ -783,6 +816,62 @@ static int omap_i2c_xfer_msg(struct i2c_adapter *adap,
+ 	return -EIO;
+ }
+ 
++#if IS_ENABLED(CONFIG_I2C_SLAVE)
++static void omap_i2c_set_mode(enum omap_i2c_mode mode, struct omap_i2c_dev *omap)
++{
++	u32 reg;
++	/* Update device mode and state */
++	omap->dev_mode = mode;
++	omap->slave_state = OMAP_I2C_SLAVE_STATE_IDLE;
++
++	switch (mode) {
++	case OMAP_I2C_MODE_MASTER:
++		/* Switch to master mode */
++		reg = omap_i2c_read_reg(omap, OMAP_I2C_CON_REG);
++		reg |= OMAP_I2C_CON_MST | OMAP_I2C_CON_EN;
++		omap_i2c_write_reg(omap, OMAP_I2C_CON_REG, reg);
++
++		/* clear status */
++		omap_i2c_write_reg(omap, OMAP_I2C_SYSS_REG, 0);
++
++		reg = omap_i2c_read_reg(omap, OMAP_I2C_IE_REG);
++		reg |= (OMAP_I2C_IE_XRDY | OMAP_I2C_IE_RRDY |
++			OMAP_I2C_IE_ARDY | OMAP_I2C_IE_NACK |
++			OMAP_I2C_IE_AL | OMAP_I2C_IE_RDR | OMAP_I2C_IE_XDR);
++
++		/* Enable necessary interrupts */
++		omap_i2c_write_reg(omap, OMAP_I2C_IE_REG, reg);
++
++		usleep_range(115, 125);
++		break;
++	case OMAP_I2C_MODE_SLAVE:
++
++		/* Set / Switch to slave mode */
++		reg = omap_i2c_read_reg(omap, OMAP_I2C_CON_REG);
++		reg &= ~OMAP_I2C_CON_MST;
++		reg |= OMAP_I2C_CON_EN;
++		omap_i2c_write_reg(omap, OMAP_I2C_CON_REG, reg);
++
++		/* Clear status */
++		omap_i2c_write_reg(omap, OMAP_I2C_SYSS_REG, 0);
++
++		/* As of now, We dont need all interrupts be enabled */
++		omap->iestate = OMAP_I2C_IE_AAS | OMAP_I2C_IE_XRDY |
++				OMAP_I2C_STAT_RDR | OMAP_I2C_IE_RRDY;
++
++		/* Clear interrupt mask */
++		omap_i2c_write_reg(omap, OMAP_I2C_IP_V2_IRQENABLE_CLR, 0xffff);
++
++		dev_dbg(omap->dev, "omap->iestate 0x%04x\n", omap->iestate);
++
++		/* Enable necessary interrupts */
++		omap_i2c_write_reg(omap, OMAP_I2C_IE_REG, omap->iestate);
++
++		break;
++	}
++}
++
++#endif
+ 
+ /*
+  * Prepare controller for a transaction and call omap_i2c_xfer_msg
+@@ -795,11 +884,28 @@ omap_i2c_xfer_common(struct i2c_adapter *adap, struct i2c_msg msgs[], int num,
+ 	struct omap_i2c_dev *omap = i2c_get_adapdata(adap);
+ 	int i;
+ 	int r;
++#if IS_ENABLED(CONFIG_I2C_SLAVE)
++	bool change_role = false;
++#endif
+ 
+ 	r = pm_runtime_get_sync(omap->dev);
+ 	if (r < 0)
+ 		goto out;
+ 
++#if IS_ENABLED(CONFIG_I2C_SLAVE)
++	/* Check i2c operating mode and switch if possible */
++	if (omap->dev_mode == OMAP_I2C_MODE_SLAVE) {
++		if (omap->slave_state != OMAP_I2C_SLAVE_STATE_IDLE)
++			return -EAGAIN;
++
++		/* Set mode to master */
++		omap_i2c_set_mode(OMAP_I2C_MODE_MASTER, omap);
++
++		/* Mark flag to change role once xfer is completed */
++		change_role = true;
++	}
++#endif
++
+ 	r = omap_i2c_wait_for_bb_valid(omap);
+ 	if (r < 0)
+ 		goto out;
+@@ -827,6 +933,11 @@ omap_i2c_xfer_common(struct i2c_adapter *adap, struct i2c_msg msgs[], int num,
+ 		omap->set_mpu_wkup_lat(omap->dev, -1);
+ 
+ out:
++#if IS_ENABLED(CONFIG_I2C_SLAVE)
++	/* Switch i2c mode to slave */
++	if (change_role)
++		omap_i2c_set_mode(OMAP_I2C_MODE_SLAVE, omap);
++#endif
+ 	pm_runtime_mark_last_busy(omap->dev);
+ 	pm_runtime_put_autosuspend(omap->dev);
+ 	return r;
+@@ -847,9 +958,77 @@ omap_i2c_xfer_polling(struct i2c_adapter *adap, struct i2c_msg msgs[], int num)
+ static u32
+ omap_i2c_func(struct i2c_adapter *adap)
+ {
+-	return I2C_FUNC_I2C | (I2C_FUNC_SMBUS_EMUL & ~I2C_FUNC_SMBUS_QUICK) |
+-	       I2C_FUNC_PROTOCOL_MANGLING;
++	u32 func = I2C_FUNC_I2C | (I2C_FUNC_SMBUS_EMUL & ~I2C_FUNC_SMBUS_QUICK) |
++			I2C_FUNC_PROTOCOL_MANGLING;
++
++#if IS_ENABLED(CONFIG_I2C_SLAVE)
++	func |= I2C_FUNC_SLAVE;
++#endif
++
++	return func;
++
++}
++
++#if IS_ENABLED(CONFIG_I2C_SLAVE)
++static int omap_i2c_reg_slave(struct i2c_client *slave)
++{
++	struct omap_i2c_dev *omap = i2c_get_adapdata(slave->adapter);
++	int ret = 0;
++
++	dev_info(omap->dev, "Registering as a slave @ %x\n", slave->addr);
++
++	/* Already registered as a slave?
++	 * XXX: OMAP I2c controller supports up to four
++	 * different OA, can we register as four different
++	 * slaves?
++	 */
++	if (omap->slave)
++		return -EBUSY;
++
++	ret = pm_runtime_get_sync(omap->dev);
++	if (ret < 0)
++		return ret;
++
++	omap->slave = slave;
++
++	/* Write OA: So that master(s) can talk to us */
++	omap_i2c_write_reg(omap, OMAP_I2C_OA_REG, slave->addr);
++
++	/* Enable I2C slave */
++	omap_i2c_set_mode(OMAP_I2C_MODE_SLAVE, omap);
++
++	return 0;
++
++}
++
++static int omap_i2c_unreg_slave(struct i2c_client *slave)
++{
++	struct omap_i2c_dev *omap = i2c_get_adapdata(slave->adapter);
++	u16 reg;
++
++	WARN_ON(!omap->slave);
++	omap->slave = NULL;
++
++	/* Switch to master mode */
++	reg = omap_i2c_read_reg(omap, OMAP_I2C_CON_REG);
++	reg |= OMAP_I2C_CON_MST;
++	omap_i2c_write_reg(omap, OMAP_I2C_CON_REG, reg);
++
++	/* clear status */
++	omap_i2c_write_reg(omap, OMAP_I2C_SYSS_REG, 0);
++
++	/* Just to make sure re-init in master mode
++	 * Should we do a reset here?
++	 */
++	omap_i2c_init(omap);
++
++	/* Enable I2C Master */
++	omap_i2c_set_mode(OMAP_I2C_MODE_MASTER, omap);
++
++	pm_runtime_put(omap->dev);
++	return 0;
+ }
++#endif
+ 
+ static inline void
+ omap_i2c_complete_cmd(struct omap_i2c_dev *omap, u16 err)
+@@ -1072,6 +1251,20 @@ static int omap_i2c_xfer_data(struct omap_i2c_dev *omap)
+ 	u16 stat;
+ 	int err = 0, count = 0;
+ 
++#ifdef CONFIG_I2C_SLAVE
++	bits = omap_i2c_read_reg(omap, OMAP_I2C_IE_REG);
++	stat = omap_i2c_read_reg(omap, OMAP_I2C_STAT_REG);
++	stat &= bits;
++	if (stat & OMAP_I2C_STAT_AAS) {
++		omap_i2c_ack_stat(omap, OMAP_I2C_STAT_AAS);
++		stat &= ~OMAP_I2C_STAT_AAS;
++	}
++	if (!stat) {
++		/* my work here is done */
++		return 0;
++	}
++
++#endif
+ 	do {
+ 		bits = omap_i2c_read_reg(omap, OMAP_I2C_IE_REG);
+ 		stat = omap_i2c_read_reg(omap, OMAP_I2C_STAT_REG);
+@@ -1198,16 +1391,125 @@ static int omap_i2c_xfer_data(struct omap_i2c_dev *omap)
+ 	return err;
+ }
+ 
++#ifdef CONFIG_I2C_SLAVE
++static void omap_i2c_slave_rcv_data(struct omap_i2c_dev *omap)
++{
++	u8 w;
++
++	/* Prepare backend for data reception */
++	if (omap->slave_state == OMAP_I2C_SLAVE_STATE_IDLE) {
++		omap->slave_state = OMAP_I2C_SLAVE_STATE_RECV;
++		i2c_slave_event(omap->slave, I2C_SLAVE_WRITE_REQUESTED, NULL);
++	}
++	w = omap_i2c_read_reg(omap, OMAP_I2C_DATA_REG);
++	i2c_slave_event(omap->slave, I2C_SLAVE_WRITE_RECEIVED, &w);
++}
++
++static void omap_i2c_slave_send_data(struct omap_i2c_dev *omap)
++{
++	u8 data;
++
++	/* Prepare backend for data transmission */
++	if (omap->slave_state == OMAP_I2C_SLAVE_STATE_IDLE) {
++		omap->slave_state = OMAP_I2C_SLAVE_STATE_SEND;
++		i2c_slave_event(omap->slave, I2C_SLAVE_READ_REQUESTED, &data);
++	} else {
++		i2c_slave_event(omap->slave, I2C_SLAVE_READ_PROCESSED, &data);
++	}
++
++	/* Send data over bus */
++	omap_i2c_write_reg(omap, OMAP_I2C_DATA_REG, data);
++}
++
++static int omap_i2c_slave_irq(struct omap_i2c_dev *omap)
++{
++	u16 stat_raw;
++	u16 stat;
++	u16 bits;
++	u8 value;
++	bool is_slave_rcv_data = false;
++
++	stat_raw = omap_i2c_read_reg(omap, OMAP_I2C_IP_V2_IRQSTATUS_RAW);
++	bits = omap_i2c_read_reg(omap, OMAP_I2C_IE_REG);
++	stat_raw &= bits;
++
++	if (stat_raw & OMAP_I2C_STAT_AAS) {
++		omap_i2c_ack_stat(omap, OMAP_I2C_STAT_AAS);
++		stat_raw &= ~OMAP_I2C_STAT_AAS;
++	}
++
++	/* my work here is done ..*/
++	if (!stat_raw)
++		goto out;
++
++	dev_dbg(omap->dev, "IRQ (ISR = 0x%04x)\n", stat_raw);
++
++	if (stat_raw & OMAP_I2C_STAT_RRDY)
++		i2c_slave_event(omap->slave, I2C_SLAVE_WRITE_REQUESTED, &value);
++
++	do {
++		bits = omap_i2c_read_reg(omap, OMAP_I2C_IE_REG);
++		stat = omap_i2c_read_reg(omap, OMAP_I2C_STAT_REG);
++		stat &= bits;
++
++		if (stat & OMAP_I2C_STAT_AAS)
++			omap_i2c_ack_stat(omap, OMAP_I2C_STAT_AAS);
++
++		if (stat & OMAP_I2C_STAT_XRDY) {
++			omap_i2c_slave_send_data(omap);
++			omap_i2c_ack_stat(omap, OMAP_I2C_STAT_XRDY);
++		}
++
++		if (stat & OMAP_I2C_STAT_RRDY) {
++			omap_i2c_slave_rcv_data(omap);
++			omap_i2c_ack_stat(omap, OMAP_I2C_STAT_RRDY);
++			is_slave_rcv_data = true;
++		}
++
++		if (stat & OMAP_I2C_STAT_RDR) {
++			printk("OMAP_I2C_STAT_RDR irq got buf len = %d\n", omap->buf_len);
++			omap_i2c_slave_rcv_data(omap);
++			omap_i2c_ack_stat(omap, OMAP_I2C_STAT_RDR);
++			is_slave_rcv_data = true;
++		}
++
++		if (stat & OMAP_I2C_STAT_ARDY)
++			omap_i2c_ack_stat(omap, OMAP_I2C_STAT_ARDY);
++
++	} while (stat);
++
++	if (is_slave_rcv_data == true) {
++		/* Master indicated xfer stop */
++		omap->slave_state = OMAP_I2C_SLAVE_STATE_IDLE;
++		is_slave_rcv_data = false;
++		i2c_slave_event(omap->slave, I2C_SLAVE_STOP, NULL);
++	} else {
++		omap->slave_state = OMAP_I2C_SLAVE_STATE_IDLE;
++	}
++out:
++	return 0;
++}
++#endif
++
+ static irqreturn_t
+ omap_i2c_isr_thread(int this_irq, void *dev_id)
+ {
+ 	int ret;
+ 	struct omap_i2c_dev *omap = dev_id;
+ 
++#ifdef CONFIG_I2C_SLAVE
++	if (omap->dev_mode == OMAP_I2C_MODE_SLAVE) {
++		/* If a slave is registered pass on the interrupt */
++		ret = omap_i2c_slave_irq(omap);
++		goto out;
++	}
++#endif
++
+ 	ret = omap_i2c_xfer_data(omap);
+ 	if (ret != -EAGAIN)
+ 		omap_i2c_complete_cmd(omap, ret);
+ 
++out:
+ 	return IRQ_HANDLED;
+ }
+ 
+@@ -1215,6 +1517,10 @@ static const struct i2c_algorithm omap_i2c_algo = {
+ 	.master_xfer	= omap_i2c_xfer_irq,
+ 	.master_xfer_atomic	= omap_i2c_xfer_polling,
+ 	.functionality	= omap_i2c_func,
++#if IS_ENABLED(CONFIG_I2C_SLAVE)
++	.reg_slave	= omap_i2c_reg_slave,
++	.unreg_slave	= omap_i2c_unreg_slave,
++#endif
+ };
+ 
+ static const struct i2c_adapter_quirks omap_i2c_quirks = {
+@@ -1467,6 +1773,12 @@ omap_i2c_probe(struct platform_device *pdev)
+ 				       (1000 * omap->speed / 8);
+ 	}
+ 
++#if IS_ENABLED(CONFIG_I2C_SLAVE)
++	/* Set initial mode to master */
++	omap->dev_mode = OMAP_I2C_MODE_MASTER;
++	omap->slave_state = OMAP_I2C_SLAVE_STATE_IDLE;
++#endif
++
+ 	/* reset ASAP, clearing any IRQs */
+ 	omap_i2c_init(omap);
+ 
+diff --git a/drivers/i2c/i2c-slave-rscm.c b/drivers/i2c/i2c-slave-rscm.c
+index 9dd9b4a5ed9e..cb61900e0b9e 100644
+--- a/drivers/i2c/i2c-slave-rscm.c
++++ b/drivers/i2c/i2c-slave-rscm.c
+@@ -1,5 +1,10 @@
+-/* Copyright (c) Microsoft Corporation. All rights reserved.
+-   Licensed under the GPLv2 License. */
++// SPDX-License-Identifier: GPL-2.0-or-later
++/*
++ * I2C slave mode Cerberus simulator
++ *
++ * * Copyright (c) Microsoft Corporation. All rights reserved.
++ * Licensed under the GPLv2 License. 
++ */
+ 
+ #include <linux/i2c.h>
+ #include <linux/init.h>
+@@ -17,16 +22,17 @@
+ #define CLASS_NAME  "slave-rscm"
+ #define MAX_BUFF_SIZE 6000
+ #define IOCTL_CLR_BUF 0x0F
++#define RSCM_I2C_ADDR	0x10
+ 
+ typedef struct mctp_pkt_t {
+-    char *buf;
+-    u16 len;
+-    struct mctp_pkt_t *next;
++	char *buf;
++	u16 len;
++	struct mctp_pkt_t *next;
+ } mctp_pkt_t;
+ 
+ int major_num;
+-struct class*  rscm_class  = NULL;
+-struct device* rscm_dev = NULL;
++struct class  *rscm_class  = NULL;
++struct device *rscm_dev = NULL;
+ spinlock_t buffer_lock;
+ u16 data_len = 0;
+ char rbuf[MAX_BUFF_SIZE] = {0};
+@@ -34,204 +40,211 @@ struct mctp_pkt_t *list_head = NULL;
+ struct mctp_pkt_t *list_tail = NULL;
+ 
+ 
+-void buf_init (void) {
+-    data_len = 0;
+-    memset(rbuf, 0, MAX_BUFF_SIZE);
++void buf_init(void)
++{
++	data_len = 0;
++	memset(rbuf, 0, MAX_BUFF_SIZE);
+ }
+ 
+-void add_pkt (struct mctp_pkt_t *pkt) {
+-    if (!list_head) {
+-        list_head = list_tail = pkt;
+-    } else {
+-        list_tail->next = pkt;
+-        list_tail = pkt;
+-    }
++void add_pkt(struct mctp_pkt_t *pkt)
++{
++	if (!list_head) {
++		list_head = list_tail = pkt;
++	} else {
++		list_tail->next = pkt;
++		list_tail = pkt;
++	}
+ }
+ 
+ static int i2c_slave_rscm_slave_cb(struct i2c_client *client,
+-                                  enum i2c_slave_event event, u8 *val)
++		enum i2c_slave_event event, u8 *val)
+ {
+-    unsigned long flags = 0;
+-    struct mctp_pkt_t *pkt = NULL;
+-
+-    switch (event) {
+-    case I2C_SLAVE_WRITE_RECEIVED:
+-        spin_lock_irqsave(&buffer_lock, flags);
+-        rbuf[data_len++] = *val;
+-
+-        spin_unlock_irqrestore(&buffer_lock, flags);
+-        break;
+-
+-    case I2C_SLAVE_READ_PROCESSED:
+-        // fallthrough
+-    case I2C_SLAVE_READ_REQUESTED:
+-        break;
+-
+-    case I2C_SLAVE_STOP:
+-        pkt = kmalloc(sizeof(struct mctp_pkt_t), GFP_KERNEL);
+-        if (!pkt) {
+-            printk("Allocated memory for MCTP packet failed.\n");
+-            return -ENOMEM;
+-        }
+-
+-        pkt->buf = kmalloc(sizeof(char) * data_len, GFP_KERNEL);
+-        if (!pkt) {
+-            printk("Allocated memory for MCTP packet data buffer failed.\n");
+-            return -ENOMEM;
+-        }
+-
+-        // Copy data to packet
+-        memcpy(pkt->buf, rbuf, data_len);
+-        pkt->len = data_len;
+-        pkt->next = NULL;
+-
+-        add_pkt(pkt);
+-        buf_init();
+-    break;
+-
+-    case I2C_SLAVE_WRITE_REQUESTED:
+-        buf_init();
+-    break;
+-
+-    default:
+-        break;
+-    }
+-
+-    return 0;
++	unsigned long flags = 0;
++	struct mctp_pkt_t *pkt = NULL;
++
++	switch (event) {
++	case I2C_SLAVE_WRITE_RECEIVED:
++		spin_lock_irqsave(&buffer_lock, flags);
++		rbuf[data_len++] = *val;
++
++		spin_unlock_irqrestore(&buffer_lock, flags);
++		break;
++
++	case I2C_SLAVE_READ_PROCESSED:
++	// fallthrough
++	case I2C_SLAVE_READ_REQUESTED:
++		break;
++
++	case I2C_SLAVE_STOP:
++		pkt = kmalloc(sizeof(struct mctp_pkt_t), GFP_KERNEL);
++		if (!pkt) {
++			printk(KERN_ALERT "Allocated memory for MCTP packet failed.\n");
++			return -ENOMEM;
++		}
++
++		pkt->buf = kmalloc(sizeof(char) * data_len, GFP_KERNEL);
++		if (!pkt) {
++			printk(KERN_ALERT "Allocated memory for MCTP packet data buffer failed.\n");
++			return -ENOMEM;
++		}
++
++		// Copy data to packet
++		memcpy(pkt->buf, rbuf, data_len);
++		pkt->len = data_len;
++		pkt->next = NULL;
++
++		add_pkt(pkt);
++		buf_init();
++		break;
++
++	case I2C_SLAVE_WRITE_REQUESTED:
++		buf_init();
++		break;
++
++	default:
++		break;
++	}
++
++	return 0;
+ }
+ 
+-static ssize_t rscm_read(struct file *filep, char *buffer, size_t len, loff_t *offset) {
+-    int error_count = 0;
+-    unsigned long flags = 0;
+-    struct mctp_pkt_t *pkt = NULL;
+-    u16 rsp_len = 0;
+-
+-    spin_lock_irqsave(&buffer_lock, flags);
+-    if (list_head) {
+-        pkt = list_head;
+-        rsp_len = pkt->len;
+-        error_count = copy_to_user(buffer, pkt->buf, rsp_len);
+-
+-        // All data copied to user space
+-        if (error_count == 0) {
+-            list_head = pkt->next;
+-            kfree(pkt->buf);
+-            kfree(pkt);
+-            spin_unlock_irqrestore(&buffer_lock, flags);
+-            return rsp_len;
+-        } else {
+-            printk(KERN_INFO "slave-rscm, %s: Failed to send %d characters to the user\n", __func__, error_count);
+-            kfree(pkt->buf);
+-            kfree(pkt);
+-            spin_unlock_irqrestore(&buffer_lock, flags);
+-            return -EFAULT;
+-        }
+-    } else {
+-        // No data
+-        spin_unlock_irqrestore(&buffer_lock, flags);
+-        return -ENODATA;
+-    }
++static ssize_t rscm_read(struct file *filep, char *buffer, size_t len, loff_t *offset)
++{
++	int error_count = 0;
++	unsigned long flags = 0;
++	struct mctp_pkt_t *pkt = NULL;
++	u16 rsp_len = 0;
++
++	spin_lock_irqsave(&buffer_lock, flags);
++	if (list_head) {
++		pkt = list_head;
++		rsp_len = pkt->len;
++		error_count = copy_to_user(buffer, pkt->buf, rsp_len);
++
++		// All data copied to user space
++		if (error_count == 0) {
++			list_head = pkt->next;
++			kfree(pkt->buf);
++			kfree(pkt);
++			spin_unlock_irqrestore(&buffer_lock, flags);
++			return rsp_len;
++		} else {
++			printk(KERN_INFO "slave-rscm, %s: Failed to send %d characters to the user\n", __func__, error_count);
++			kfree(pkt->buf);
++			kfree(pkt);
++			spin_unlock_irqrestore(&buffer_lock, flags);
++			return -EFAULT;
++		}
++	} else {
++		// No data
++		spin_unlock_irqrestore(&buffer_lock, flags);
++		return -ENODATA;
++	}
+ }
+ 
+-static long rscm_ioctl (struct file *file, unsigned int cmd, unsigned long arg) {
+-    unsigned long flags = 0;
+-    int error_count = 0;
+-    u16 rsp_len = 0;
+-
+-    switch (cmd) {
+-    case IOCTL_CLR_BUF:
+-        spin_lock_irqsave(&buffer_lock, flags);
+-
+-        error_count = copy_to_user((u8 __user *)arg, rbuf, data_len);
+-
+-        spin_unlock_irqrestore(&buffer_lock, flags);
+-        if (error_count == 0) {
+-            rsp_len = data_len;
+-            buf_init();
+-            return rsp_len;
+-        } else {
+-            printk(KERN_INFO "slave-rscm, %s: Failed to send %d characters to the user\n", __func__, error_count);
+-            return -EFAULT;
+-        }
+-
+-    default:
+-        printk("Cannot find corresponding command (0x%02X)\n", cmd);
+-        return -1;
+-    }
+-    
++static long rscm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
++{
++	unsigned long flags = 0;
++	int error_count = 0;
++	u16 rsp_len = 0;
++
++	switch (cmd) {
++	case IOCTL_CLR_BUF:
++		spin_lock_irqsave(&buffer_lock, flags);
++
++		error_count = copy_to_user((u8 __user *)arg, rbuf, data_len);
++
++		spin_unlock_irqrestore(&buffer_lock, flags);
++		if (error_count == 0) {
++			rsp_len = data_len;
++			buf_init();
++			return rsp_len;
++		} else {
++			printk(KERN_ALERT "slave-rscm, %s: Failed to send %d characters to the user\n", __func__, error_count);
++			return -EFAULT;
++		}
++
++	default:
++		printk(KERN_ALERT "Cannot find corresponding command (0x%02X)\n", cmd);
++		return -1;
++	}
++
+ }
+ 
+ static struct file_operations fops = {
+-    .read = rscm_read,
+-    .unlocked_ioctl = rscm_ioctl,
++	.read = rscm_read,
++	.unlocked_ioctl = rscm_ioctl,
+ };
+ 
+ static int i2c_slave_rscm_probe(struct i2c_client *client, const struct i2c_device_id *id)
+ {
+-    int ret;
+-    unsigned size = id->driver_data;
+-    printk(KERN_INFO "slave-rscm: initializing...\n");
+-
+-    major_num = register_chrdev(0, DEVICE_NAME, &fops);
+-    if (major_num < 0){
+-        printk(KERN_ALERT "%s failed to register a major number\n", DEVICE_NAME);
+-        return major_num;
+-    }
+-    printk(KERN_INFO "slave-rscm: registered correctly with major number %d\n", major_num);
+-
+-    // Register the device class
+-    rscm_class = class_create(THIS_MODULE, CLASS_NAME);
+-    if (IS_ERR(rscm_class)){
+-        unregister_chrdev(major_num, DEVICE_NAME);
+-        printk(KERN_ALERT "Failed to register device class\n");
+-        return PTR_ERR(rscm_class);    
+-    }
+-    printk(KERN_INFO "slave-rscm: device class registered correctly\n");
+- 
+-    // Register the device driver
+-    rscm_dev = device_create(rscm_class, NULL, MKDEV(major_num, 0), NULL, DEVICE_NAME);
+-    if (IS_ERR(rscm_dev)){
+-        class_destroy(rscm_class);
+-        unregister_chrdev(major_num, DEVICE_NAME);
+-        printk(KERN_ALERT "Failed to create the device\n");
+-        return PTR_ERR(rscm_dev);
+-    }
+-    printk(KERN_INFO "slave-rscm: device class created correctly\n");
+-
+-    spin_lock_init(&buffer_lock);
+-    buf_init();
+-
+-    ret = i2c_slave_register(client, i2c_slave_rscm_slave_cb);
+-    if (ret != 0) {
+-        printk("i2c_slave_register failed\n");
+-        return ret;
+-    }
+-
+-    return 0;
++	int ret;
++	unsigned int size = id->driver_data;
++
++	printk(KERN_INFO "slave-rscm: initializing...\n");
++
++	major_num = register_chrdev(0, DEVICE_NAME, &fops);
++	if (major_num < 0) {
++		printk(KERN_ALERT "%s failed to register a major number\n", DEVICE_NAME);
++		return major_num;
++	}
++	printk(KERN_INFO "slave-rscm: registered correctly with major number %d\n", major_num);
++
++	// Register the device class
++	rscm_class = class_create(THIS_MODULE, CLASS_NAME);
++	if (IS_ERR(rscm_class)) {
++		unregister_chrdev(major_num, DEVICE_NAME);
++		printk(KERN_ALERT "Failed to register device class\n");
++		return PTR_ERR(rscm_class);
++	}
++	printk(KERN_INFO "slave-rscm: device class registered correctly\n");
++
++	// Register the device driver
++	rscm_dev = device_create(rscm_class, NULL, MKDEV(major_num, 0), NULL, DEVICE_NAME);
++	if (IS_ERR(rscm_dev)) {
++		class_destroy(rscm_class);
++		unregister_chrdev(major_num, DEVICE_NAME);
++		printk(KERN_ALERT "Failed to create the device\n");
++		return PTR_ERR(rscm_dev);
++	}
++	printk(KERN_INFO "slave-rscm: device class created correctly\n");
++
++	spin_lock_init(&buffer_lock);
++	buf_init();
++
++	/* set client flags */
++	client->flags |= I2C_CLIENT_SLAVE;
++
++	ret = i2c_slave_register(client, i2c_slave_rscm_slave_cb);
++	if (ret != 0) {
++		printk(KERN_ALERT "i2c_slave_register failed\n");
++		return ret;
++	}
++
++	return 0;
+ };
+ 
+ static int i2c_slave_rscm_remove(struct i2c_client *client)
+ {
+-    struct rscm_data *rscm = i2c_get_clientdata(client);
+-
+-    i2c_slave_unregister(client);
++	struct rscm_data *rscm = i2c_get_clientdata(client);
+ 
+-    return 0;
++	i2c_slave_unregister(client);
++	return 0;
+ }
+ 
+ static const struct i2c_device_id i2c_slave_rscm_id[] = {
+-    { "slave-rscm", 0 },
+-    { }
++	{ "slave-rscm", RSCM_I2C_ADDR },
++	{ }
+ };
+ MODULE_DEVICE_TABLE(i2c, i2c_slave_rscm_id);
+ 
+ static struct i2c_driver i2c_slave_rscm_driver = {
+-    .driver = {
+-        .name = "i2c-slave-rscm",
+-    },
+-    .probe = i2c_slave_rscm_probe,
+-    .remove = i2c_slave_rscm_remove,
+-    .id_table = i2c_slave_rscm_id,
++	.driver = {
++		.name = "i2c-slave-rscm",
++	},
++	.probe = i2c_slave_rscm_probe,
++	.remove = i2c_slave_rscm_remove,
++	.id_table = i2c_slave_rscm_id,
+ };
+ module_i2c_driver(i2c_slave_rscm_driver);
+ 
+-- 
+2.17.1
+

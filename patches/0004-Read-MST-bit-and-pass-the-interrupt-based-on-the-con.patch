@@ -1,0 +1,46 @@
+From 372c8fde90b7c799a71d8920618c0c277ea3d6ad Mon Sep 17 00:00:00 2001
+From: Nagaraj Sivasankaran <nagarajsi@microsoft.com>
+Date: Wed, 30 Nov 2022 12:03:26 -0500
+Subject: [PATCH] Read MST bit and pass the interrupt based on the controller
+ status
+
+---
+ drivers/i2c/busses/i2c-omap.c | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/i2c/busses/i2c-omap.c b/drivers/i2c/busses/i2c-omap.c
+index 30c3746d8e2d..3b75e058a23c 100644
+--- a/drivers/i2c/busses/i2c-omap.c
++++ b/drivers/i2c/busses/i2c-omap.c
+@@ -858,6 +858,7 @@ omap_i2c_xfer_common(struct i2c_adapter *adap, struct i2c_msg msgs[], int num,
+ 	int r;
+ #if IS_ENABLED(CONFIG_I2C_SLAVE)
+ 	bool change_role = false;
++	u16 is_mst_mode;
+ #endif
+ 
+ 	r = pm_runtime_get_sync(omap->dev);
+@@ -866,7 +867,8 @@ omap_i2c_xfer_common(struct i2c_adapter *adap, struct i2c_msg msgs[], int num,
+ 
+ #if IS_ENABLED(CONFIG_I2C_SLAVE)
+ 	/* Check i2c operating mode and switch if possible */
+-	if (omap->dev_mode == OMAP_I2C_MODE_SLAVE) {
++	is_mst_mode = omap_i2c_read_reg(omap, OMAP_I2C_CON_REG) & OMAP_I2C_CON_MST;
++	if (!is_mst_mode){
+ 		if (omap->slave_state != OMAP_I2C_SLAVE_STATE_IDLE)
+ 			return -EAGAIN;
+ 
+@@ -1481,7 +1483,9 @@ omap_i2c_isr_thread(int this_irq, void *dev_id)
+ 	struct omap_i2c_dev *omap = dev_id;
+ 
+ #ifdef CONFIG_I2C_SLAVE
+-	if (omap->dev_mode == OMAP_I2C_MODE_SLAVE) {
++	u16 is_mst_mode;
++	is_mst_mode = omap_i2c_read_reg(omap, OMAP_I2C_CON_REG) & OMAP_I2C_CON_MST;
++	if (omap->slave && !is_mst_mode) {
+ 		/* If a slave is registered pass on the interrupt */
+ 		ret = omap_i2c_slave_irq(omap);
+ 		if (ret != -EAGAIN)
+-- 
+2.17.1
+

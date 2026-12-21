@@ -1,0 +1,129 @@
+From b42c52a12a84e34c1732c8666debc0134b27ca26 Mon Sep 17 00:00:00 2001
+From: Nagaraj Sivasankaran <nagarajsi@microsoft.com>
+Date: Wed, 5 Oct 2022 13:44:05 -0400
+Subject: [PATCH] i2c: omap: Disable FIFO and refactor i2c multi master code
+
+Signed-off-by: Nagaraj Sivasankaran <nagarajsi@microsoft.com>
+---
+ drivers/i2c/busses/i2c-omap.c | 55 ++++++++++++++---------------------
+ 1 file changed, 22 insertions(+), 33 deletions(-)
+
+diff --git a/drivers/i2c/busses/i2c-omap.c b/drivers/i2c/busses/i2c-omap.c
+index 2979f9705994..30c3746d8e2d 100644
+--- a/drivers/i2c/busses/i2c-omap.c
++++ b/drivers/i2c/busses/i2c-omap.c
+@@ -828,45 +828,17 @@ static void omap_i2c_set_mode(enum omap_i2c_mode mode, struct omap_i2c_dev *omap
+ 	case OMAP_I2C_MODE_MASTER:
+ 		/* Switch to master mode */
+ 		reg = omap_i2c_read_reg(omap, OMAP_I2C_CON_REG);
+-		reg |= OMAP_I2C_CON_MST | OMAP_I2C_CON_EN;
++		reg |= OMAP_I2C_CON_MST;
+ 		omap_i2c_write_reg(omap, OMAP_I2C_CON_REG, reg);
+ 
+-		/* clear status */
+-		omap_i2c_write_reg(omap, OMAP_I2C_SYSS_REG, 0);
+-
+-		reg = omap_i2c_read_reg(omap, OMAP_I2C_IE_REG);
+-		reg |= (OMAP_I2C_IE_XRDY | OMAP_I2C_IE_RRDY |
+-			OMAP_I2C_IE_ARDY | OMAP_I2C_IE_NACK |
+-			OMAP_I2C_IE_AL | OMAP_I2C_IE_RDR | OMAP_I2C_IE_XDR);
+-
+-		/* Enable necessary interrupts */
+-		omap_i2c_write_reg(omap, OMAP_I2C_IE_REG, reg);
+-
+-		usleep_range(115, 125);
+ 		break;
+ 	case OMAP_I2C_MODE_SLAVE:
+ 
+ 		/* Set / Switch to slave mode */
+ 		reg = omap_i2c_read_reg(omap, OMAP_I2C_CON_REG);
+ 		reg &= ~OMAP_I2C_CON_MST;
+-		reg |= OMAP_I2C_CON_EN;
+ 		omap_i2c_write_reg(omap, OMAP_I2C_CON_REG, reg);
+ 
+-		/* Clear status */
+-		omap_i2c_write_reg(omap, OMAP_I2C_SYSS_REG, 0);
+-
+-		/* As of now, We dont need all interrupts be enabled */
+-		omap->iestate = OMAP_I2C_IE_AAS | OMAP_I2C_IE_XRDY |
+-				OMAP_I2C_STAT_RDR | OMAP_I2C_IE_RRDY;
+-
+-		/* Clear interrupt mask */
+-		omap_i2c_write_reg(omap, OMAP_I2C_IP_V2_IRQENABLE_CLR, 0xffff);
+-
+-		dev_dbg(omap->dev, "omap->iestate 0x%04x\n", omap->iestate);
+-
+-		/* Enable necessary interrupts */
+-		omap_i2c_write_reg(omap, OMAP_I2C_IE_REG, omap->iestate);
+-
+ 		break;
+ 	}
+ }
+@@ -997,6 +969,21 @@ static int omap_i2c_reg_slave(struct i2c_client *slave)
+ 	/* Enable I2C slave */
+ 	omap_i2c_set_mode(OMAP_I2C_MODE_SLAVE, omap);
+ 
++	/* Clear status */
++	omap_i2c_write_reg(omap, OMAP_I2C_SYSS_REG, 0);
++
++	/* As of now, We dont need all interrupts be enabled */
++	omap->iestate |= OMAP_I2C_IE_AAS | OMAP_I2C_IE_XRDY |
++				OMAP_I2C_IE_RRDY;
++
++	/* Clear interrupt mask */
++	omap_i2c_write_reg(omap, OMAP_I2C_IP_V2_IRQENABLE_CLR, 0xffff);
++
++	dev_dbg(omap->dev, "omap->iestate 0x%04x\n", omap->iestate);
++
++	/* Enable necessary interrupts */
++	omap_i2c_write_reg(omap, OMAP_I2C_IE_REG, omap->iestate);
++
+ 	return 0;
+ 
+ }
+@@ -1017,14 +1004,14 @@ static int omap_i2c_unreg_slave(struct i2c_client *slave)
+ 	/* clear status */
+ 	omap_i2c_write_reg(omap, OMAP_I2C_SYSS_REG, 0);
+ 
++	/* Enable I2C Master */
++	omap_i2c_set_mode(OMAP_I2C_MODE_MASTER, omap);
++
+ 	/* Just to make sure re-init in master mode
+ 	 * Should we do a reset here?
+ 	 */
+ 	omap_i2c_init(omap);
+ 
+-	/* Enable I2C Master */
+-	omap_i2c_set_mode(OMAP_I2C_MODE_MASTER, omap);
+-
+ 	pm_runtime_put(omap->dev);
+ 	return 0;
+ }
+@@ -1464,7 +1451,6 @@ static int omap_i2c_slave_irq(struct omap_i2c_dev *omap)
+ 		}
+ 
+ 		if (stat & OMAP_I2C_STAT_RDR) {
+-			printk("OMAP_I2C_STAT_RDR irq got buf len = %d\n", omap->buf_len);
+ 			omap_i2c_slave_rcv_data(omap);
+ 			omap_i2c_ack_stat(omap, OMAP_I2C_STAT_RDR);
+ 			is_slave_rcv_data = true;
+@@ -1498,6 +1484,8 @@ omap_i2c_isr_thread(int this_irq, void *dev_id)
+ 	if (omap->dev_mode == OMAP_I2C_MODE_SLAVE) {
+ 		/* If a slave is registered pass on the interrupt */
+ 		ret = omap_i2c_slave_irq(omap);
++		if (ret != -EAGAIN)
++			omap_i2c_complete_cmd(omap, ret);
+ 		goto out;
+ 	}
+ #endif
+@@ -1546,6 +1534,7 @@ static struct omap_i2c_bus_platform_data omap3_pdata = {
+ 
+ static struct omap_i2c_bus_platform_data omap4_pdata = {
+ 	.rev = OMAP_I2C_IP_VERSION_2,
++	.flags = OMAP_I2C_FLAG_NO_FIFO,
+ };
+ 
+ static const struct of_device_id omap_i2c_of_match[] = {
+-- 
+2.17.1
+

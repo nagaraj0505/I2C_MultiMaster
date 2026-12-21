@@ -1,0 +1,28 @@
+From 33448f7a664256979e20ebd9a14cf6c28b083f0b Mon Sep 17 00:00:00 2001
+From: Nagaraj Sivasankaran <nagarajsi@microsoft.com>
+Date: Wed, 24 Aug 2022 15:23:06 -0400
+Subject: [PATCH] Remove receive ready check from slave irq handler. This is
+ already handled inside loop.
+
+Signed-off-by: Nagaraj Sivasankaran <nagarajsi@microsoft.com>
+---
+ drivers/i2c/busses/i2c-omap.c | 3 ---
+ 1 file changed, 3 deletions(-)
+
+diff --git a/drivers/i2c/busses/i2c-omap.c b/drivers/i2c/busses/i2c-omap.c
+index a7d51c864a27..2979f9705994 100644
+--- a/drivers/i2c/busses/i2c-omap.c
++++ b/drivers/i2c/busses/i2c-omap.c
+@@ -1444,9 +1444,6 @@ static int omap_i2c_slave_irq(struct omap_i2c_dev *omap)
+ 
+ 	dev_dbg(omap->dev, "IRQ (ISR = 0x%04x)\n", stat_raw);
+ 
+-	if (stat_raw & OMAP_I2C_STAT_RRDY)
+-		i2c_slave_event(omap->slave, I2C_SLAVE_WRITE_REQUESTED, &value);
+-
+ 	do {
+ 		bits = omap_i2c_read_reg(omap, OMAP_I2C_IE_REG);
+ 		stat = omap_i2c_read_reg(omap, OMAP_I2C_STAT_REG);
+-- 
+2.17.1
+
