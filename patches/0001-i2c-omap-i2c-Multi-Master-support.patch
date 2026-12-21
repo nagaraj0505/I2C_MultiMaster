@@ -8,11 +8,10 @@ Signed-off-by: Nagaraj Sivasankaran <nagaraj_global@yahoo.co.in>
  drivers/i2c/Kconfig           |   8 +-
  drivers/i2c/Makefile          |   2 +-
  drivers/i2c/busses/i2c-omap.c | 316 ++++++++++++++++++++++++++++-
- drivers/i2c/i2c-slave-rscm.c  | 365 ++++++++++++++++++----------------
+ drivers/i2c/i2c-target-demo.c  | 365 ++++++++++++++++++----------------
  4 files changed, 508 insertions(+), 183 deletions(-)
 
 diff --git a/drivers/i2c/Kconfig b/drivers/i2c/Kconfig
-index 84c7b732b7f7..68390f5ea6bb 100644
 --- a/drivers/i2c/Kconfig
 +++ b/drivers/i2c/Kconfig
 @@ -56,7 +56,7 @@ config I2C_CHARDEV
@@ -28,8 +27,8 @@ index 84c7b732b7f7..68390f5ea6bb 100644
  	  This backend makes Linux behave like an I2C EEPROM. Please read
  	  Documentation/i2c/slave-eeprom-backend.rst for further details.
  
-+config I2C_SLAVE_RSCM
-+	tristate "Slave RSCM driver"
++config I2C_SLAVE_TARGET_DEMO
++	tristate "I2C target demo backend"
 +
  config I2C_SLAVE_TESTUNIT
  	tristate "I2C eeprom testunit driver"
@@ -38,23 +37,22 @@ index 84c7b732b7f7..68390f5ea6bb 100644
  	  multi-master, SMBus Host Notify, etc. Please read
  	  Documentation/i2c/slave-testunit-backend.rst for further details.
  
--config I2C_SLAVE_RSCM
--	tristate "Slave RSCM driver"
+-config I2C_SLAVE_TARGET_DEMO
+-	tristate "I2C target demo backend"
 -
  endif
  
  config I2C_DEBUG_CORE
 diff --git a/drivers/i2c/Makefile b/drivers/i2c/Makefile
-index 43d87c08fc84..7f9d63c4fa84 100644
 --- a/drivers/i2c/Makefile
 +++ b/drivers/i2c/Makefile
 @@ -16,7 +16,7 @@ obj-$(CONFIG_I2C_MUX)		+= i2c-mux.o
  obj-y				+= algos/ busses/ muxes/
  obj-$(CONFIG_I2C_STUB)		+= i2c-stub.o
  obj-$(CONFIG_I2C_SLAVE_EEPROM)	+= i2c-slave-eeprom.o
-+obj-$(CONFIG_I2C_SLAVE_RSCM)    += i2c-slave-rscm.o
++obj-$(CONFIG_I2C_SLAVE_TARGET_DEMO)    += i2c-target-demo.o
  obj-$(CONFIG_I2C_SLAVE_TESTUNIT)	+= i2c-slave-testunit.o
--obj-$(CONFIG_I2C_SLAVE_RSCM)     += i2c-slave-rscm.o
+-obj-$(CONFIG_I2C_SLAVE_TARGET_DEMO)     += i2c-target-demo.o
  
  ccflags-$(CONFIG_I2C_DEBUG_CORE) := -DDEBUG
 diff --git a/drivers/i2c/busses/i2c-omap.c b/drivers/i2c/busses/i2c-omap.c
@@ -477,10 +475,9 @@ index d4f6c6d60683..a7d51c864a27 100644
  	/* reset ASAP, clearing any IRQs */
  	omap_i2c_init(omap);
  
-diff --git a/drivers/i2c/i2c-slave-rscm.c b/drivers/i2c/i2c-slave-rscm.c
-index 9dd9b4a5ed9e..cb61900e0b9e 100644
---- a/drivers/i2c/i2c-slave-rscm.c
-+++ b/drivers/i2c/i2c-slave-rscm.c
+diff --git a/drivers/i2c/i2c-target-demo.c b/drivers/i2c/i2c-target-demo.c
+--- a/drivers/i2c/i2c-target-demo.c
++++ b/drivers/i2c/i2c-target-demo.c
 @@ -1,5 +1,10 @@
 -/* Copyright (c) Microsoft Corporation. All rights reserved.
 -   Licensed under the GPLv2 License. */
@@ -495,10 +492,10 @@ index 9dd9b4a5ed9e..cb61900e0b9e 100644
  #include <linux/i2c.h>
  #include <linux/init.h>
 @@ -17,16 +22,17 @@
- #define CLASS_NAME  "slave-rscm"
+ #define CLASS_NAME  "target-demo"
  #define MAX_BUFF_SIZE 6000
  #define IOCTL_CLR_BUF 0x0F
-+#define RSCM_I2C_ADDR	0x10
++#define TARGET_DEMO_I2C_ADDR	0x10
  
  typedef struct mctp_pkt_t {
 -    char *buf;
@@ -510,10 +507,10 @@ index 9dd9b4a5ed9e..cb61900e0b9e 100644
  } mctp_pkt_t;
  
  int major_num;
--struct class*  rscm_class  = NULL;
--struct device* rscm_dev = NULL;
-+struct class  *rscm_class  = NULL;
-+struct device *rscm_dev = NULL;
+-struct class*  target_demo_class  = NULL;
+-struct device* target_demo_dev = NULL;
++struct class  *target_demo_class  = NULL;
++struct device *target_demo_dev = NULL;
  spinlock_t buffer_lock;
  u16 data_len = 0;
  char rbuf[MAX_BUFF_SIZE] = {0};
@@ -547,7 +544,7 @@ index 9dd9b4a5ed9e..cb61900e0b9e 100644
 +	}
  }
  
- static int i2c_slave_rscm_slave_cb(struct i2c_client *client,
+ static int i2c_slave_target_demo_slave_cb(struct i2c_client *client,
 -                                  enum i2c_slave_event event, u8 *val)
 +		enum i2c_slave_event event, u8 *val)
  {
@@ -647,7 +644,7 @@ index 9dd9b4a5ed9e..cb61900e0b9e 100644
 +	return 0;
  }
  
--static ssize_t rscm_read(struct file *filep, char *buffer, size_t len, loff_t *offset) {
+-static ssize_t target_demo_read(struct file *filep, char *buffer, size_t len, loff_t *offset) {
 -    int error_count = 0;
 -    unsigned long flags = 0;
 -    struct mctp_pkt_t *pkt = NULL;
@@ -667,7 +664,7 @@ index 9dd9b4a5ed9e..cb61900e0b9e 100644
 -            spin_unlock_irqrestore(&buffer_lock, flags);
 -            return rsp_len;
 -        } else {
--            printk(KERN_INFO "slave-rscm, %s: Failed to send %d characters to the user\n", __func__, error_count);
+-            printk(KERN_INFO "target-demo, %s: Failed to send %d characters to the user\n", __func__, error_count);
 -            kfree(pkt->buf);
 -            kfree(pkt);
 -            spin_unlock_irqrestore(&buffer_lock, flags);
@@ -678,7 +675,7 @@ index 9dd9b4a5ed9e..cb61900e0b9e 100644
 -        spin_unlock_irqrestore(&buffer_lock, flags);
 -        return -ENODATA;
 -    }
-+static ssize_t rscm_read(struct file *filep, char *buffer, size_t len, loff_t *offset)
++static ssize_t target_demo_read(struct file *filep, char *buffer, size_t len, loff_t *offset)
 +{
 +	int error_count = 0;
 +	unsigned long flags = 0;
@@ -699,7 +696,7 @@ index 9dd9b4a5ed9e..cb61900e0b9e 100644
 +			spin_unlock_irqrestore(&buffer_lock, flags);
 +			return rsp_len;
 +		} else {
-+			printk(KERN_INFO "slave-rscm, %s: Failed to send %d characters to the user\n", __func__, error_count);
++			printk(KERN_INFO "target-demo, %s: Failed to send %d characters to the user\n", __func__, error_count);
 +			kfree(pkt->buf);
 +			kfree(pkt);
 +			spin_unlock_irqrestore(&buffer_lock, flags);
@@ -712,7 +709,7 @@ index 9dd9b4a5ed9e..cb61900e0b9e 100644
 +	}
  }
  
--static long rscm_ioctl (struct file *file, unsigned int cmd, unsigned long arg) {
+-static long target_demo_ioctl (struct file *file, unsigned int cmd, unsigned long arg) {
 -    unsigned long flags = 0;
 -    int error_count = 0;
 -    u16 rsp_len = 0;
@@ -729,7 +726,7 @@ index 9dd9b4a5ed9e..cb61900e0b9e 100644
 -            buf_init();
 -            return rsp_len;
 -        } else {
--            printk(KERN_INFO "slave-rscm, %s: Failed to send %d characters to the user\n", __func__, error_count);
+-            printk(KERN_INFO "target-demo, %s: Failed to send %d characters to the user\n", __func__, error_count);
 -            return -EFAULT;
 -        }
 -
@@ -738,7 +735,7 @@ index 9dd9b4a5ed9e..cb61900e0b9e 100644
 -        return -1;
 -    }
 -    
-+static long rscm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
++static long target_demo_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 +{
 +	unsigned long flags = 0;
 +	int error_count = 0;
@@ -756,7 +753,7 @@ index 9dd9b4a5ed9e..cb61900e0b9e 100644
 +			buf_init();
 +			return rsp_len;
 +		} else {
-+			printk(KERN_ALERT "slave-rscm, %s: Failed to send %d characters to the user\n", __func__, error_count);
++			printk(KERN_ALERT "target-demo, %s: Failed to send %d characters to the user\n", __func__, error_count);
 +			return -EFAULT;
 +		}
 +
@@ -768,48 +765,48 @@ index 9dd9b4a5ed9e..cb61900e0b9e 100644
  }
  
  static struct file_operations fops = {
--    .read = rscm_read,
--    .unlocked_ioctl = rscm_ioctl,
-+	.read = rscm_read,
-+	.unlocked_ioctl = rscm_ioctl,
+-    .read = target_demo_read,
+-    .unlocked_ioctl = target_demo_ioctl,
++	.read = target_demo_read,
++	.unlocked_ioctl = target_demo_ioctl,
  };
  
- static int i2c_slave_rscm_probe(struct i2c_client *client, const struct i2c_device_id *id)
+ static int i2c_slave_target_demo_probe(struct i2c_client *client, const struct i2c_device_id *id)
  {
 -    int ret;
 -    unsigned size = id->driver_data;
--    printk(KERN_INFO "slave-rscm: initializing...\n");
+-    printk(KERN_INFO "target-demo: initializing...\n");
 -
 -    major_num = register_chrdev(0, DEVICE_NAME, &fops);
 -    if (major_num < 0){
 -        printk(KERN_ALERT "%s failed to register a major number\n", DEVICE_NAME);
 -        return major_num;
 -    }
--    printk(KERN_INFO "slave-rscm: registered correctly with major number %d\n", major_num);
+-    printk(KERN_INFO "target-demo: registered correctly with major number %d\n", major_num);
 -
 -    // Register the device class
--    rscm_class = class_create(THIS_MODULE, CLASS_NAME);
--    if (IS_ERR(rscm_class)){
+-    target_demo_class = class_create(THIS_MODULE, CLASS_NAME);
+-    if (IS_ERR(target_demo_class)){
 -        unregister_chrdev(major_num, DEVICE_NAME);
 -        printk(KERN_ALERT "Failed to register device class\n");
--        return PTR_ERR(rscm_class);    
+-        return PTR_ERR(target_demo_class);    
 -    }
--    printk(KERN_INFO "slave-rscm: device class registered correctly\n");
+-    printk(KERN_INFO "target-demo: device class registered correctly\n");
 - 
 -    // Register the device driver
--    rscm_dev = device_create(rscm_class, NULL, MKDEV(major_num, 0), NULL, DEVICE_NAME);
--    if (IS_ERR(rscm_dev)){
--        class_destroy(rscm_class);
+-    target_demo_dev = device_create(target_demo_class, NULL, MKDEV(major_num, 0), NULL, DEVICE_NAME);
+-    if (IS_ERR(target_demo_dev)){
+-        class_destroy(target_demo_class);
 -        unregister_chrdev(major_num, DEVICE_NAME);
 -        printk(KERN_ALERT "Failed to create the device\n");
--        return PTR_ERR(rscm_dev);
+-        return PTR_ERR(target_demo_dev);
 -    }
--    printk(KERN_INFO "slave-rscm: device class created correctly\n");
+-    printk(KERN_INFO "target-demo: device class created correctly\n");
 -
 -    spin_lock_init(&buffer_lock);
 -    buf_init();
 -
--    ret = i2c_slave_register(client, i2c_slave_rscm_slave_cb);
+-    ret = i2c_slave_register(client, i2c_slave_target_demo_slave_cb);
 -    if (ret != 0) {
 -        printk("i2c_slave_register failed\n");
 -        return ret;
@@ -819,33 +816,33 @@ index 9dd9b4a5ed9e..cb61900e0b9e 100644
 +	int ret;
 +	unsigned int size = id->driver_data;
 +
-+	printk(KERN_INFO "slave-rscm: initializing...\n");
++	printk(KERN_INFO "target-demo: initializing...\n");
 +
 +	major_num = register_chrdev(0, DEVICE_NAME, &fops);
 +	if (major_num < 0) {
 +		printk(KERN_ALERT "%s failed to register a major number\n", DEVICE_NAME);
 +		return major_num;
 +	}
-+	printk(KERN_INFO "slave-rscm: registered correctly with major number %d\n", major_num);
++	printk(KERN_INFO "target-demo: registered correctly with major number %d\n", major_num);
 +
 +	// Register the device class
-+	rscm_class = class_create(THIS_MODULE, CLASS_NAME);
-+	if (IS_ERR(rscm_class)) {
++	target_demo_class = class_create(THIS_MODULE, CLASS_NAME);
++	if (IS_ERR(target_demo_class)) {
 +		unregister_chrdev(major_num, DEVICE_NAME);
 +		printk(KERN_ALERT "Failed to register device class\n");
-+		return PTR_ERR(rscm_class);
++		return PTR_ERR(target_demo_class);
 +	}
-+	printk(KERN_INFO "slave-rscm: device class registered correctly\n");
++	printk(KERN_INFO "target-demo: device class registered correctly\n");
 +
 +	// Register the device driver
-+	rscm_dev = device_create(rscm_class, NULL, MKDEV(major_num, 0), NULL, DEVICE_NAME);
-+	if (IS_ERR(rscm_dev)) {
-+		class_destroy(rscm_class);
++	target_demo_dev = device_create(target_demo_class, NULL, MKDEV(major_num, 0), NULL, DEVICE_NAME);
++	if (IS_ERR(target_demo_dev)) {
++		class_destroy(target_demo_class);
 +		unregister_chrdev(major_num, DEVICE_NAME);
 +		printk(KERN_ALERT "Failed to create the device\n");
-+		return PTR_ERR(rscm_dev);
++		return PTR_ERR(target_demo_dev);
 +	}
-+	printk(KERN_INFO "slave-rscm: device class created correctly\n");
++	printk(KERN_INFO "target-demo: device class created correctly\n");
 +
 +	spin_lock_init(&buffer_lock);
 +	buf_init();
@@ -853,7 +850,7 @@ index 9dd9b4a5ed9e..cb61900e0b9e 100644
 +	/* set client flags */
 +	client->flags |= I2C_CLIENT_SLAVE;
 +
-+	ret = i2c_slave_register(client, i2c_slave_rscm_slave_cb);
++	ret = i2c_slave_register(client, i2c_slave_target_demo_slave_cb);
 +	if (ret != 0) {
 +		printk(KERN_ALERT "i2c_slave_register failed\n");
 +		return ret;
@@ -862,41 +859,41 @@ index 9dd9b4a5ed9e..cb61900e0b9e 100644
 +	return 0;
  };
  
- static int i2c_slave_rscm_remove(struct i2c_client *client)
+ static int i2c_slave_target_demo_remove(struct i2c_client *client)
  {
--    struct rscm_data *rscm = i2c_get_clientdata(client);
+-    struct target_demo_data *target_demo = i2c_get_clientdata(client);
 -
 -    i2c_slave_unregister(client);
-+	struct rscm_data *rscm = i2c_get_clientdata(client);
++	struct target_demo_data *target_demo = i2c_get_clientdata(client);
  
 -    return 0;
 +	i2c_slave_unregister(client);
 +	return 0;
  }
  
- static const struct i2c_device_id i2c_slave_rscm_id[] = {
--    { "slave-rscm", 0 },
+ static const struct i2c_device_id i2c_slave_target_demo_id[] = {
+-    { "target-demo", 0 },
 -    { }
-+	{ "slave-rscm", RSCM_I2C_ADDR },
++	{ "target-demo", TARGET_DEMO_I2C_ADDR },
 +	{ }
  };
- MODULE_DEVICE_TABLE(i2c, i2c_slave_rscm_id);
+ MODULE_DEVICE_TABLE(i2c, i2c_slave_target_demo_id);
  
- static struct i2c_driver i2c_slave_rscm_driver = {
+ static struct i2c_driver i2c_slave_target_demo_driver = {
 -    .driver = {
--        .name = "i2c-slave-rscm",
+-        .name = "i2c-target-demo",
 -    },
--    .probe = i2c_slave_rscm_probe,
--    .remove = i2c_slave_rscm_remove,
--    .id_table = i2c_slave_rscm_id,
+-    .probe = i2c_slave_target_demo_probe,
+-    .remove = i2c_slave_target_demo_remove,
+-    .id_table = i2c_slave_target_demo_id,
 +	.driver = {
-+		.name = "i2c-slave-rscm",
++		.name = "i2c-target-demo",
 +	},
-+	.probe = i2c_slave_rscm_probe,
-+	.remove = i2c_slave_rscm_remove,
-+	.id_table = i2c_slave_rscm_id,
++	.probe = i2c_slave_target_demo_probe,
++	.remove = i2c_slave_target_demo_remove,
++	.id_table = i2c_slave_target_demo_id,
  };
- module_i2c_driver(i2c_slave_rscm_driver);
+ module_i2c_driver(i2c_slave_target_demo_driver);
  
 -- 
 2.17.1
