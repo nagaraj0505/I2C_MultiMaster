@@ -1,28 +1,22 @@
 # OMAP I²C Multi-Master Support
 
-Linux kernel work for running the TI OMAP I²C controller on a bus shared by two controllers that can both initiate transfers. The target for this project is a TI AM64x lab setup.
+This repository contains a four-patch Linux kernel series for the TI OMAP I²C driver, with TI AM64x as the intended lab platform. The Linux adapter can initiate transfers and, when a target backend is registered, respond to transactions from another controller on the same bus.
 
-A shared bus can already be busy when Linux requests a transfer, and two controllers can start close enough together that one loses arbitration. The project documents how to review the driver changes and verify that both controllers can make progress while preserving single-controller behavior.
+## What the series changes
 
-## Project status
+- Adds target registration, own-address programming, target read/write callbacks, and role switching in `drivers/i2c/busses/i2c-omap.c`.
+- Removes a duplicate receive-ready notification and moves interrupt-mask setup into target registration.
+- Disables FIFO use for the `omap4_pdata` profile and routes interrupts using the hardware `I2C_CON.MST` bit in the final patch.
+- Updates an existing RSCM target backend and its Kconfig and Makefile entries.
 
-This repository starts with the project documentation and validation plan. The driver patch, exact kernel baseline, board configuration, and measured results are pending. The validation cases describe expected behavior on a lab setup.
+## Build and validate
 
-## Repository layout
+1. Identify the matching vendor kernel tree and record its base commit, kernel configuration, and device tree in [the design notes](docs/design.md). The first patch modifies an existing RSCM backend and expects it in the baseline.
+2. Apply all four patches in order using [the patch instructions](patches/README.md). Enable the OMAP adapter and `CONFIG_I2C_SLAVE` for target support. Enable `CONFIG_I2C_SLAVE_RSCM` if testing the RSCM backend.
+3. Build and boot the patched kernel using the target board’s BSP workflow, then run [the hardware validation plan](docs/validation.md).
 
-| Path | Contents |
-| --- | --- |
-| [`docs/design.md`](docs/design.md) | Scope, target topology, and the implementation details to record with the patch |
-| [`docs/validation.md`](docs/validation.md) | Lab setup, test cases, and a results template |
-| [`patches/README.md`](patches/README.md) | How to export, check, and apply the Linux kernel patch series |
+## Status
 
-## Getting started
+Four patches are uploaded. The exact baseline commit, device-tree setup, build results, and hardware measurements are pending documentation. The code summary is based on the patch diffs.
 
-1. Record the exact kernel repository, base commit, board, device tree, and bus speed in the [design notes](docs/design.md).
-2. Add your patch series in `patches/` following the [patch workflow](patches/README.md). The upstream driver is [`drivers/i2c/busses/i2c-omap.c`](https://github.com/torvalds/linux/blob/master/drivers/i2c/busses/i2c-omap.c).
-3. Build and deploy the patched kernel using the board’s normal Linux BSP workflow.
-4. Run the [validation plan](docs/validation.md) against the baseline and patched kernels using the same hardware and test settings.
-
-## Maintainer
-
-[Nagaraj Sivasankaran](https://github.com/nagaraj0505)
+Maintainer: [Nagaraj Sivasankaran](https://github.com/nagaraj0505)
