@@ -1,6 +1,6 @@
 # Hardware Validation Plan
 
-Compare the matching base kernel and the kernel with all four patches on the same TI AM64x bench setup. Record the kernel commits, config, board and DTB, bus speed, target address, second controller, and target backend. Capture SDA/SCL and relevant kernel logs. Use payloads with known expected values and save the raw observations.
+Compare the matching base kernel and the kernel with all four patches on the same TI AM64x bench setup. Record the kernel commits, config, board and DTB, bus speed, target address, second controller, and target backend. For an RSCM backend run, the patch declares address `0x10`. Confirm and record the address actually registered on the board. Capture SDA/SCL and relevant kernel logs. Use payloads with known expected values and save the raw observations.
 
 | ID | Procedure | Check |
 | --- | --- | --- |
@@ -19,4 +19,4 @@ Compare the matching base kernel and the kernel with all four patches on the sam
 | --- | --- | --- | --- | --- |
 | | | | | |
 
-Build and hardware results are pending.
+Enter measured runs in the table and link each result to its build log or hardware trace.
