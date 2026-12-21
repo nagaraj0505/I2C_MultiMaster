@@ -1,5 +1,5 @@
 From 372c8fde90b7c799a71d8920618c0c277ea3d6ad Mon Sep 17 00:00:00 2001
-From: Nagaraj Sivasankaran <nagarajsi@microsoft.com>
+From: Nagaraj Sivasankaran <nagaraj_global@yahoo.co.in>
 Date: Wed, 30 Nov 2022 12:03:26 -0500
 Subject: [PATCH] Read MST bit and pass the interrupt based on the controller
  status
@@ -43,4 +43,3 @@ index 30c3746d8e2d..3b75e058a23c 100644
  		if (ret != -EAGAIN)
 -- 
 2.17.1
-

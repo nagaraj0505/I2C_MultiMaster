@@ -1,9 +1,9 @@
 From fd0d57ad30042be9a62a1b587793ca0241cca66d Mon Sep 17 00:00:00 2001
-From: Nagaraj Sivasankaran <nagarajsi@microsoft.com>
+From: Nagaraj Sivasankaran <nagaraj_global@yahoo.co.in>
 Date: Tue, 17 May 2022 17:30:06 -0400
 Subject: [PATCH] i2c: omap: i2c Multi Master support
 
-Signed-off-by: Nagaraj Sivasankaran <nagarajsi@microsoft.com>
+Signed-off-by: Nagaraj Sivasankaran <nagaraj_global@yahoo.co.in>
 ---
  drivers/i2c/Kconfig           |   8 +-
  drivers/i2c/Makefile          |   2 +-
@@ -900,4 +900,3 @@ index 9dd9b4a5ed9e..cb61900e0b9e 100644
  
 -- 
 2.17.1
-

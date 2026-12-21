@@ -1,9 +1,9 @@
 From b42c52a12a84e34c1732c8666debc0134b27ca26 Mon Sep 17 00:00:00 2001
-From: Nagaraj Sivasankaran <nagarajsi@microsoft.com>
+From: Nagaraj Sivasankaran <nagaraj_global@yahoo.co.in>
 Date: Wed, 5 Oct 2022 13:44:05 -0400
 Subject: [PATCH] i2c: omap: Disable FIFO and refactor i2c multi master code
 
-Signed-off-by: Nagaraj Sivasankaran <nagarajsi@microsoft.com>
+Signed-off-by: Nagaraj Sivasankaran <nagaraj_global@yahoo.co.in>
 ---
  drivers/i2c/busses/i2c-omap.c | 55 ++++++++++++++---------------------
  1 file changed, 22 insertions(+), 33 deletions(-)
@@ -126,4 +126,3 @@ index 2979f9705994..30c3746d8e2d 100644
  static const struct of_device_id omap_i2c_of_match[] = {
 -- 
 2.17.1
-
