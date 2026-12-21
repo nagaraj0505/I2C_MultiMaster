@@ -17,6 +17,6 @@ This repository contains a four-patch Linux kernel series for the TI OMAP I²C d
 
 ## Status
 
-Four patches are uploaded. The exact baseline commit, device-tree setup, build results, and hardware measurements are pending documentation. The code summary is based on the patch diffs.
+The [design notes](docs/design.md#reproduction-details-from-the-patches) record the baseline file identifiers, configuration options, and RSCM backend address declared in the four patches. The [validation plan](docs/validation.md) lists the build and hardware checks needed to document a reproducible run.
 
 Maintainer: [Nagaraj Sivasankaran](https://github.com/nagaraj0505)
