@@ -19,10 +19,14 @@ The `-EAGAIN` path above is an active-target deferral. In hardware validation, r
 - The full series touches `drivers/i2c/busses/i2c-omap.c`, `drivers/i2c/Kconfig`, `drivers/i2c/Makefile`, and `drivers/i2c/i2c-slave-rscm.c`.
 - The first diff expects an existing `i2c-slave-rscm.c` and associated build entries. The series contains no device-tree changes. Record the compatible string, bus instance, target address, and role setup used in the lab.
 
-| Reproduction detail | Value |
+## Reproduction details from the patches
+
+| Detail | What the series establishes |
 | --- | --- |
-| Kernel tree, base commit, and tested commit | Pending |
-| Board revision, device tree, and bus instance | Pending |
-| Kernel configuration and selected target backend | Pending |
-| Target address, peer controller, and bus speed | Pending |
-| Hardware traces and observed results | Pending |
+| Kernel baseline | Patch 0001 expects the original OMAP driver blob prefix `d4f6c6d60683` and the existing RSCM backend blob prefix `9dd9b4a5ed9e`. Record the full kernel base commit separately. The final OMAP driver blob prefix is `3b75e058a23c`. |
+| Target hardware | TI AM64x is the intended lab platform. The series changes the `omap4_pdata` profile to disable FIFO. The patch files contain no board or device-tree diff. |
+| Kernel options and backend | Target-mode code is guarded by `CONFIG_I2C_SLAVE`. The RSCM target backend is built with `CONFIG_I2C_SLAVE_RSCM` and uses the device ID `slave-rscm`. |
+| Target address | The RSCM backend defines `RSCM_I2C_ADDR` as `0x10` in patch 0001. During target registration, the OMAP driver programs the registered client’s address into its own-address register. |
+| Test evidence | The patch diffs establish the implementation. The [validation plan](validation.md) defines the build checks and hardware measurements to record. |
+
+To reproduce the lab run, record the vendor kernel repository and base commit, kernel config, board revision and DTB, I²C bus instance and speed, and peer controller. Capture the effective target address, build log, and bus trace for that run.
